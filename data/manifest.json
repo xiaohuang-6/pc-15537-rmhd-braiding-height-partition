@@ -1,0 +1,88 @@
+{
+  "problem_id": "PC-015537",
+  "schema_version": 1,
+  "compression": "gzip -n -9 (lossless, mtime=0)",
+  "note": "solve.cpp.gz has a single comment-only sanitization removing a cluster hostname; numerical code is unchanged.",
+  "files": [
+    {
+      "file": "problem.json.gz",
+      "compressed_bytes": 1823,
+      "compressed_sha256": "6689a95add5d63c427d1aa7ec520027e700a5a1d9f60d3fdb2194295412b75f2",
+      "uncompressed_name": "problem.json",
+      "uncompressed_bytes": 4526,
+      "uncompressed_sha256": "2084ceb761df90e6882eba8c261d0c8b520f787e325acbaf71b695d4bbd23eaf"
+    },
+    {
+      "file": "results_0.json.gz",
+      "compressed_bytes": 18979,
+      "compressed_sha256": "ba007219bf3bc33409d0688ee8801091c58330957d78a0a17f5c5848e2f7ea18",
+      "uncompressed_name": "results_0.json",
+      "uncompressed_bytes": 57548,
+      "uncompressed_sha256": "ac7371c24ad11dcd1b84eef70ff2c76dd141581226ee89567f798f7d2abca44d"
+    },
+    {
+      "file": "results_1.json.gz",
+      "compressed_bytes": 18917,
+      "compressed_sha256": "7a67174b1d42745fe5061ac7c95efdc957d6f77ce735a6422dccd6e770bc49d2",
+      "uncompressed_name": "results_1.json",
+      "uncompressed_bytes": 57661,
+      "uncompressed_sha256": "39dd9b953ba9d0b76ecdf74945d6c761f583005ddeafd7c37ae8d78421c35d33"
+    },
+    {
+      "file": "results_2.json.gz",
+      "compressed_bytes": 18829,
+      "compressed_sha256": "b89087df0dab7321395dee940af9b4f994dc1a8f89a8519dd8542b90883a9e0e",
+      "uncompressed_name": "results_2.json",
+      "uncompressed_bytes": 57612,
+      "uncompressed_sha256": "4c118f1cb4bc7674927016643d105435c5fd5f6fac868d3fbf193b50edc07882"
+    },
+    {
+      "file": "results_3.json.gz",
+      "compressed_bytes": 18657,
+      "compressed_sha256": "9aad334f2d8dbb1231b9bc59bd80c5f5abf410be7b15fc0d91d0cea1de392577",
+      "uncompressed_name": "results_3.json",
+      "uncompressed_bytes": 57565,
+      "uncompressed_sha256": "fe59bf2d2a3914a4e593e7c6ecf8975153c3cdd4e17c57d6a145658b5e357644"
+    },
+    {
+      "file": "results_4.json.gz",
+      "compressed_bytes": 18366,
+      "compressed_sha256": "bf9e395e10b253278691f3234fc8bc8d15b403745a4b6d8dc4cbf3384888d95f",
+      "uncompressed_name": "results_4.json",
+      "uncompressed_bytes": 57735,
+      "uncompressed_sha256": "a6975f26bdddb9a69b4f8eeb131025f5e48939f0529c5b7dfd93efb8555a9eae"
+    },
+    {
+      "file": "results_5.json.gz",
+      "compressed_bytes": 18672,
+      "compressed_sha256": "2a5b3b62119af3d2c9e7172531fc4500ace45aa8fc5fa77fa7342d9678d9dd66",
+      "uncompressed_name": "results_5.json",
+      "uncompressed_bytes": 57831,
+      "uncompressed_sha256": "944949bfdbb25a49ddf953ade3517ab4cd1386f0d54b69d90a9561644bd9a296"
+    },
+    {
+      "file": "results_6.json.gz",
+      "compressed_bytes": 18405,
+      "compressed_sha256": "97a92761a2aa3b48372c669061cfe6beecae933e3132644442637da6befdff4c",
+      "uncompressed_name": "results_6.json",
+      "uncompressed_bytes": 57846,
+      "uncompressed_sha256": "b9770e882b2f30c7d54c0da4a64d3698fdde1a3afd926de2b842a105d5a6511a"
+    },
+    {
+      "file": "results_7.json.gz",
+      "compressed_bytes": 18309,
+      "compressed_sha256": "e51ba3c51177390f32d468fddecb4d7b4add61852057905af611fcba3ba0a38f",
+      "uncompressed_name": "results_7.json",
+      "uncompressed_bytes": 57876,
+      "uncompressed_sha256": "4843199875e69cfcf53db6fd20dc4f3d8b3af19efad7d9a24024c4b5b76ffdb3"
+    },
+    {
+      "file": "solve.cpp.gz",
+      "compressed_bytes": 9881,
+      "compressed_sha256": "7aa1b434874710cf81152b91e83da1a71470f9a3d5c653a70bdd6032744009fd",
+      "uncompressed_name": "solve.cpp",
+      "uncompressed_bytes": 40123,
+      "uncompressed_sha256": "32116e6b0460079dbd309f41c5205d51b4800b86d69130d8afd4ed91cb59e085"
+    }
+  ]
+}
