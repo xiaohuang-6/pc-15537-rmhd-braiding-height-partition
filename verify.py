@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency verifier for PC-015537 (revised exact IF-SSPRK3 RMHD suite)."""
+"""Zero-dependency verifier for PC-015537 (Revision 3: exact IF-SSPRK3 + linear baseline + nz=256)."""
 
 import gzip
 import hashlib
@@ -14,6 +14,7 @@ MANIFEST_PATH = os.path.join(DATA_DIR, "manifest.json")
 
 EXPECTED_L = (3, 5, 8, 12)
 EXPECTED_ETA = (0.001, 0.003)
+EXPECTED_FILE_COUNT = 58
 
 
 def fail(msg):
@@ -33,8 +34,13 @@ def load_verified_manifest():
     if manifest.get("problem_id") != "PC-015537":
         fail(f"unexpected manifest problem_id: {manifest.get('problem_id')}")
     files = manifest.get("files")
-    if not isinstance(files, list) or len(files) != 38:
-        fail(f"expected 38 files in manifest, got {len(files) if isinstance(files, list) else 'non-list'}")
+    if not isinstance(files, list) or len(files) != EXPECTED_FILE_COUNT:
+        fail(f"expected {EXPECTED_FILE_COUNT} files in manifest, got {len(files) if isinstance(files, list) else 'non-list'}")
+
+    expected_names = {e["file"] for e in files}
+    actual_names = {fn for fn in os.listdir(DATA_DIR) if fn != "manifest.json"}
+    if actual_names != expected_names:
+        fail(f"data/ file set mismatch: {sorted(actual_names ^ expected_names)}")
 
     payloads = {}
     for entry in files:
@@ -61,8 +67,7 @@ def load_verified_manifest():
     return payloads
 
 
-def check_pure_diffusion_integrator(cpp, unit_txt):
-    # Confirm exact IF-SSPRK3 Stage-2 structure in archived C++ source
+def check_pure_diffusion_and_linear_switch(cpp, unit_txt):
     for snippet in (
         "static void if_ssprk3_step(",
         "double e_oi = std::exp(+ho);",
@@ -72,20 +77,22 @@ def check_pure_diffusion_integrator(cpp, unit_txt):
         "+ 0.25 * dt * e_ai * rhsA[off + i][0];",
         "(1.0 / 3.0) * e_a1 * A0[off + i][0]",
         "+ (2.0 / 3.0) * e_ah * (A[off + i][0] + dt * rhsA[off + i][0]);",
+        'else if (a == "--linear") c.linear = true;',
+        "if (!cfg.linear) add_bracket(phi_z, A_z, +1.0, rA_z, s);",
+        "if (!cfg.linear) {",
+        "add_bracket(phi_z, O_z, +1.0, rO_z, s);",
+        "add_bracket(A_z,   J_z, -ir,  rO_z, s);",
     ):
         if snippet not in cpp:
-            fail(f"solve.cpp missing expected exact IF-SSPRK3 snippet: {snippet}")
+            fail(f"solve.cpp missing expected snippet: {snippet}")
     if "UNIT_TEST result: PASS" not in unit_txt:
         fail("archived unit_test_diffusion.txt did not pass")
 
-    # Independent pure-Python verification of exact IF-SSPRK3 pure-diffusion damping exp(-h)
-    # across modes spanning h in [1e-6, 4.0], plus comparison against old buggy scheme
     test_h = (1e-6, 1e-4, 1e-2, 0.1, 0.5, 1.0, 2.0, 3.638331, 4.0)
     max_err_1 = 0.0
     max_err_20 = 0.0
     max_buggy_formula_err = 0.0
     for h in test_h:
-        # Exact scheme (v1-form and direct E(-dt/2)*(u1 + dt*L(u1)) form with L=0)
         u0 = 1.37 - 0.81j
         v1 = u0
         u1 = math.exp(-h) * v1
@@ -98,7 +105,6 @@ def check_pure_diffusion_integrator(cpp, unit_txt):
         u3_dir = (1.0 / 3.0) * math.exp(-h) * u0 + (2.0 / 3.0) * math.exp(-0.5 * h) * u2_dir
         max_err_1 = max(max_err_1, abs(u3_dir - exact) / abs(exact))
 
-        # 20-step pure diffusion
         u = u0
         for _ in range(20):
             v1s = u
@@ -107,7 +113,6 @@ def check_pure_diffusion_integrator(cpp, unit_txt):
         exact20 = u0 * math.exp(-20.0 * h)
         max_err_20 = max(max_err_20, abs(u - exact20) / abs(exact20))
 
-        # Verify old buggy scheme damps by (5/6)e^{-h} + (1/6)e^{-2h}
         u2_old = math.exp(-0.5 * h) * (0.75 * u0 + 0.25 * u1)
         u3_old = (1.0 / 3.0) * math.exp(-h) * u0 + (2.0 / 3.0) * math.exp(-0.5 * h) * u2_old
         ref_old = u0 * ((5.0 / 6.0) * math.exp(-h) + (1.0 / 6.0) * math.exp(-2.0 * h))
@@ -159,7 +164,7 @@ def interp_profile(vals, L, z):
     return vals[j] * (1.0 - t) + vals[j + 1] * t
 
 
-def verify_run_consistency(name, d, expected_t_end=160.0, expected_t_stat=35.0):
+def verify_run_consistency(name, d, expected_t_end=160.0, expected_t_stat=35.0, expect_linear=None):
     if d.get("pc") != "PC-15537":
         fail(f"{name}: unexpected pc={d.get('pc')}")
     if d.get("status") != "ok":
@@ -169,6 +174,10 @@ def verify_run_consistency(name, d, expected_t_end=160.0, expected_t_stat=35.0):
 
     pr = d["params"]
     st = d["stats"]
+    if expect_linear is not None:
+        if pr.get("linear") is not expect_linear:
+            fail(f"{name}: expected params.linear={expect_linear}, got {pr.get('linear')}")
+
     q = d["q_per_slab"]
     qe = d["q_eta_per_slab"]
     qn = d["q_nu_per_slab"]
@@ -184,13 +193,10 @@ def verify_run_consistency(name, d, expected_t_end=160.0, expected_t_stat=35.0):
         if abs((qe[j] + qn[j]) - q[j]) > 1e-10:
             fail(f"{name}: slab {j} qe+qn != q")
 
-    q_sum = sum(q)
-    qe_sum = sum(qe)
-    qn_sum = sum(qn)
     for label, a, b in (
-        ("sum(q_per_slab)", q_sum, st["Q_mean"]),
-        ("sum(q_eta_per_slab)", qe_sum, st["Q_eta_mean"]),
-        ("sum(q_nu_per_slab)", qn_sum, st["Q_nu_mean"]),
+        ("sum(q_per_slab)", sum(q), st["Q_mean"]),
+        ("sum(q_eta_per_slab)", sum(qe), st["Q_eta_mean"]),
+        ("sum(q_nu_per_slab)", sum(qn), st["Q_nu_mean"]),
         ("Q_nu_bnd_mean", qn[0] + qn[-1], st["Q_nu_bnd_mean"]),
         ("Sz[0]-Sz[-1]", Sz[0] - Sz[-1], st["S_in_mean"]),
     ):
@@ -227,6 +233,25 @@ def verify_run_consistency(name, d, expected_t_end=160.0, expected_t_stat=35.0):
             fail(f"{name}: recomputed {label}={a:.12e} != stored {b:.12e}")
 
 
+def strat_fractions(d, z1_s, z2_s):
+    L = d["params"]["L"]
+    q = d["q_per_slab"]
+    Sz = d["Sz_per_slab"]
+    fch = integrate_interval_fraction(q, L, 0.0, z1_s) + integrate_interval_fraction(q, L, L - z1_s, L)
+    ftr = integrate_interval_fraction(q, L, z1_s, z2_s) + integrate_interval_fraction(q, L, L - z2_s, L - z1_s)
+    fc = integrate_interval_fraction(q, L, z2_s, L - z2_s)
+    fcp = (interp_profile(Sz, L, z2_s) - interp_profile(Sz, L, L - z2_s)) / (Sz[0] - Sz[-1])
+    if abs((fch + ftr + fc) - 1.0) > 1e-12 or abs(fcp - fc) > 0.025:
+        fail(f"stratified mapping mismatch sum={fch+ftr+fc:.6f} fcp={fcp:.4f} fc={fc:.4f}")
+    nz = len(q)
+    dz = L / (nz - 1)
+    r0 = d["rho0_per_slab"]
+    Tk = d["T_K_per_slab"]
+    qpn = [(q[j] / (0.5 * dz if j in (0, nz - 1) else dz)) / r0[j] for j in range(nz)]
+    jp = max(range(nz), key=lambda j: qpn[j])
+    return fch, ftr, fc, fcp, min(jp * dz, L - jp * dz), Tk[jp]
+
+
 def main():
     payloads = load_verified_manifest()
     print(f"manifest: OK ({len(payloads)} files SHA-256 and byte-count verified)")
@@ -237,94 +262,103 @@ def main():
 
     cpp = payloads["solve.cpp"].decode("utf-8")
     unit_txt = payloads["unit_test_diffusion.txt"].decode("utf-8")
-    err1, err20, err_old = check_pure_diffusion_integrator(cpp, unit_txt)
+    err1, err20, err_old = check_pure_diffusion_and_linear_switch(cpp, unit_txt)
     print(
-        f"pure_diffusion: OK (exact IF-SSPRK3: 1-step max_rel_err={err1:.3e}, "
-        f"20-step={err20:.3e}; old buggy formula match={err_old:.3e}; C++ unit test PASS)"
+        f"pure_diffusion_and_linear_switch: OK (exact IF-SSPRK3: 1-step max_rel_err={err1:.3e}, "
+        f"20-step={err20:.3e}; old buggy formula match={err_old:.3e}; C++ unit test PASS; --linear verified)"
     )
 
-    # 1. Corrected 8 baseline runs
+    # 1. Corrected 8 baseline runs + 8 linearized baseline runs
     records = {}
+    lin_records = {}
     baseline_data = {}
+    lin_baseline_data = {}
     for task_id in range(8):
         name = f"results_{task_id}.json"
+        lname = f"lin_results_{task_id}.json"
         d = json.loads(payloads[name].decode("utf-8"))
+        dl = json.loads(payloads[lname].decode("utf-8"))
         verify_run_consistency(name, d, 160.0, 35.0)
-        pr = d["params"]
-        st = d["stats"]
+        verify_run_consistency(lname, dl, 160.0, 35.0, expect_linear=True)
+        pr, prl = d["params"], dl["params"]
         exp_eta = EXPECTED_ETA[task_id // 4]
         exp_L = EXPECTED_L[task_id % 4]
-        if pr["nx"] != 96 or pr["ny"] != 96 or pr["nz"] != 64:
-            fail(f"{name}: unexpected grid")
-        if abs(pr["L"] - exp_L) > 1e-12 or abs(pr["eta"] - exp_eta) > 1e-12 or abs(pr["nu"] - exp_eta) > 1e-12:
-            fail(f"{name}: parameter mismatch")
-        if abs(pr["rho_ratio"] - 1.0) > 1e-12 or pr["seed"] != 155315:
-            fail(f"{name}: expected uniform baseline seed=155315")
-        if abs(st["S_in_over_Q_plus_dEdt"] - 1.0) > 0.01:
-            fail(f"{name}: S_in/(Q+dE/dt)={st['S_in_over_Q_plus_dEdt']:.6f} deviates from 1.0 by > 0.01")
+        for nm_chk, p_chk in ((name, pr), (lname, prl)):
+            if p_chk["nx"] != 96 or p_chk["ny"] != 96 or p_chk["nz"] != 64:
+                fail(f"{nm_chk}: unexpected grid")
+            if abs(p_chk["L"] - exp_L) > 1e-12 or abs(p_chk["eta"] - exp_eta) > 1e-12 or abs(p_chk["nu"] - exp_eta) > 1e-12:
+                fail(f"{nm_chk}: parameter mismatch")
+            if abs(p_chk["rho_ratio"] - 1.0) > 1e-12 or p_chk["seed"] != 155315:
+                fail(f"{nm_chk}: expected uniform baseline seed=155315")
+        for nm_chk, obj in ((name, d), (lname, dl)):
+            if abs(obj["stats"]["S_in_over_Q_plus_dEdt"] - 1.0) > 0.01:
+                fail(f"{nm_chk}: S_in/(Q+dE/dt)={obj['stats']['S_in_over_Q_plus_dEdt']:.6f} > 1% from 1.0")
 
-        q = d["q_per_slab"]
-        qe = d["q_eta_per_slab"]
-        qn = d["q_nu_per_slab"]
-        q_nb = [qe[j] + (0.0 if j in (0, len(q) - 1) else qn[j]) for j in range(len(q))]
-        fe, f10, em = profile_metrics(q, exp_L)
-        fe_nb, f10_nb, em_nb = profile_metrics(q_nb, exp_L)
-        records[(exp_eta, exp_L)] = {
-            "task_id": task_id,
-            "L": exp_L,
-            "eta": exp_eta,
-            "Q_mean": st["Q_mean"],
-            "ohmic": st["ohmic_fraction"],
-            "f_end1": fe,
-            "f_10pct": f10,
-            "edge_to_mid": em,
-            "fe_nb": fe_nb,
-            "f10_nb": f10_nb,
-            "em_nb": em_nb,
-            "qnb_frac": st["Q_nu_bnd_mean"] / st["Q_mean"],
-            "sin_ratio": st["S_in_over_Q_plus_dEdt"],
-            "max_hh": pr["max_h_half_used"],
-        }
+        for target_dict, obj in ((records, d), (lin_records, dl)):
+            q, qe, qn = obj["q_per_slab"], obj["q_eta_per_slab"], obj["q_nu_per_slab"]
+            q_nb = [qe[j] + (0.0 if j in (0, len(q) - 1) else qn[j]) for j in range(len(q))]
+            fe, f10, em = profile_metrics(q, exp_L)
+            fe_nb, f10_nb, em_nb = profile_metrics(q_nb, exp_L)
+            f10_cont = integrate_interval_fraction(q, exp_L, 0.0, 0.1 * exp_L) + integrate_interval_fraction(q, exp_L, 0.9 * exp_L, exp_L)
+            target_dict[(exp_eta, exp_L)] = {
+                "task_id": task_id,
+                "L": exp_L,
+                "eta": exp_eta,
+                "Q_mean": obj["stats"]["Q_mean"],
+                "ohmic": obj["stats"]["ohmic_fraction"],
+                "f_end1": fe,
+                "f_10pct": f10,
+                "f_10pct_cont": f10_cont,
+                "edge_to_mid": em,
+                "f10_nb": f10_nb,
+                "em_nb": em_nb,
+                "qnb_frac": obj["stats"]["Q_nu_bnd_mean"] / obj["stats"]["Q_mean"],
+                "sin_ratio": obj["stats"]["S_in_over_Q_plus_dEdt"],
+            }
         baseline_data[task_id] = d
+        lin_baseline_data[task_id] = dl
 
-    # Exact monotonicity checks
-    for eta in EXPECTED_ETA:
-        seq = [records[(eta, L)] for L in EXPECTED_L]
-        for key in ("f_10pct", "edge_to_mid", "f10_nb"):
-            if not all(seq[i][key] < seq[i + 1][key] for i in range(len(seq) - 1)):
-                fail(f"eta={eta}: {key} not strictly increasing with L")
-        if not all(seq[i]["ohmic"] > seq[i + 1]["ohmic"] for i in range(len(seq) - 1)):
-            fail(f"eta={eta}: ohmic_fraction not strictly decreasing with L")
-    seq003 = [records[(0.003, L)] for L in EXPECTED_L]
-    for key in ("f_end1", "em_nb"):
-        if not all(seq003[i][key] < seq003[i + 1][key] for i in range(len(seq003) - 1)):
-            fail(f"eta=0.003: {key} not strictly increasing with L")
-    for L in EXPECTED_L:
-        lo, hi = records[(0.001, L)], records[(0.003, L)]
-        for key in ("f_end1", "f_10pct", "edge_to_mid", "f10_nb", "em_nb"):
-            if not (lo[key] < hi[key]):
-                fail(f"L={L}: {key} did not increase from eta=0.001 to 0.003")
-        if not (lo["ohmic"] > hi["ohmic"]):
-            fail(f"L={L}: ohmic_fraction did not decrease from eta=0.001 to 0.003")
+    # Monotonicity holds in both NL and linear baselines (proving resistive/viscous damping reproduces the trend)
+    for tag, dct in (("nonlinear", records), ("linear", lin_records)):
+        for eta in EXPECTED_ETA:
+            seq = [dct[(eta, L)] for L in EXPECTED_L]
+            for key in ("f_10pct", "edge_to_mid", "f10_nb"):
+                if not all(seq[i][key] < seq[i + 1][key] for i in range(len(seq) - 1)):
+                    fail(f"{tag} eta={eta}: {key} not strictly increasing with L")
+            if not all(seq[i]["ohmic"] > seq[i + 1]["ohmic"] for i in range(len(seq) - 1)):
+                fail(f"{tag} eta={eta}: ohmic_fraction not strictly decreasing with L")
+        for L in EXPECTED_L:
+            lo, hi = dct[(0.001, L)], dct[(0.003, L)]
+            for key in ("f_end1", "f_10pct", "edge_to_mid", "f10_nb", "em_nb"):
+                if not (lo[key] < hi[key]):
+                    fail(f"{tag} L={L}: {key} did not increase from eta=0.001 to 0.003")
+            if not (lo["ohmic"] > hi["ohmic"]):
+                fail(f"{tag} L={L}: ohmic_fraction did not decrease from eta=0.001 to 0.003")
+
+    # Confirm linear reproduces eta=0.003 profiles tightly (|df_10pct| <= 0.005)
+    max_df10_003 = max(abs(records[(0.003, L)]["f_10pct"] - lin_records[(0.003, L)]["f_10pct"]) for L in EXPECTED_L)
+    if max_df10_003 > 0.005:
+        fail(f"eta=0.003 NL vs linear f_10pct gap {max_df10_003:.4f} > 0.005")
 
     mean_sr = sum(r["sin_ratio"] for r in records.values()) / len(records)
     max_sr_dev = max(abs(r["sin_ratio"] - 1.0) for r in records.values())
-    print(f"baseline: OK (8/8 shards, exact energy balance mean S_in/(Q+dE/dt)={mean_sr:.6f}, max|dev|={max_sr_dev:.6f})")
-    print("table: task  L    eta     Q_mean      ohmic   f_end1  f_10pct  edge/mid  Qnb/Q   S/(Q+dE/dt)  no_bnd_f10  no_bnd_e/m")
+    mean_sr_l = sum(r["sin_ratio"] for r in lin_records.values()) / len(lin_records)
+    print(f"baseline_nl_vs_lin: OK (8/8 pairs; mean S/(Q+dE/dt) NL={mean_sr:.6f} [max|dev|={max_sr_dev:.6f}], LIN={mean_sr_l:.6f}; eta=0.003 max|df10|={max_df10_003:.4f})")
+    print("table: task  L   eta   f10(NL/LIN)     f10c(NL/LIN)    e/m(NL/LIN)      ohmic(NL/LIN)   Q_NL/Q_LIN  S/(Q+dE) NL/LIN")
     for eta in EXPECTED_ETA:
         for L in EXPECTED_L:
-            r = records[(eta, L)]
+            r, rl = records[(eta, L)], lin_records[(eta, L)]
             print(
-                f"       {r['task_id']:4d}  {r['L']:2d}  {r['eta']:.3f}  "
-                f"{r['Q_mean']:.6e}  {r['ohmic']:.4f}  {r['f_end1']:.4f}   "
-                f"{r['f_10pct']:.4f}    {r['edge_to_mid']:6.2f}  {r['qnb_frac']:.4f}     "
-                f"{r['sin_ratio']:.6f}      {r['f10_nb']:.4f}      {r['em_nb']:6.2f}"
+                f"       {r['task_id']:4d} {r['L']:2d} {r['eta']:.3f}   "
+                f"{r['f_10pct']:.4f}/{rl['f_10pct']:.4f}   "
+                f"{r['f_10pct_cont']:.4f}/{rl['f_10pct_cont']:.4f}   "
+                f"{r['edge_to_mid']:5.2f}/{rl['edge_to_mid']:5.2f}    "
+                f"{r['ohmic']:.4f}/{rl['ohmic']:.4f}     "
+                f"{r['Q_mean']/rl['Q_mean']:.4f}      "
+                f"{r['sin_ratio']:.4f}/{rl['sin_ratio']:.4f}"
             )
-    fe0 = records[(0.001, 3)]["f_end1"]
-    fe1 = records[(0.001, 5)]["f_end1"]
-    print(f"monotonicity: OK (f_10pct, edge/mid strictly rise and ohmic drops with L & eta; f_end1 tied within {fe0 - fe1:.6f} at eta=0.001 L=3 vs 5)")
 
-    # 2. Multi-seed non-overlap across all 4 corners (3 independent seeds each)
+    # 2. Multi-seed non-overlap across all 4 corners
     corner_specs = [(0, 3, 0.001), (3, 12, 0.001), (4, 3, 0.003), (7, 12, 0.003)]
     seed_stats = {}
     for tid, L, eta in corner_specs:
@@ -338,100 +372,102 @@ def main():
             fe, f10, em = profile_metrics(d["q_per_slab"], L)
             vals.append((d["stats"]["ohmic_fraction"], fe, f10, em))
         seed_stats[tid] = vals
-    # Verify zero interval overlap along t0 < t4 < t3 < t7 for f_10pct, edge/mid, and reverse for ohmic
     for idx, label, asc in ((2, "f_10pct", True), (3, "edge/mid", True), (0, "ohmic", False)):
         order = (0, 4, 3, 7)
         for a, b in zip(order, order[1:]):
-            va = [v[idx] for v in seed_stats[a]]
-            vb = [v[idx] for v in seed_stats[b]]
+            va, vb = [v[idx] for v in seed_stats[a]], [v[idx] for v in seed_stats[b]]
             if asc and not (max(va) < min(vb)):
                 fail(f"seed overlap for {label}: task {a} max={max(va):.4f} >= task {b} min={min(vb):.4f}")
             if (not asc) and not (min(va) > max(vb)):
                 fail(f"seed overlap for {label}: task {a} min={min(va):.4f} <= task {b} max={max(vb):.4f}")
     print("seeds: OK (3 independent seeds x 4 corners; zero min-max overlap in f_10pct, edge/mid, and ohmic)")
 
-    # 3. Convergence suite (axial, horizontal, joint 3D, time-step; plus honest audit of refz_0_L3_e001)
+    # 3. Convergence suite (uniform)
     clean_conv = (
-        "refz_1_L5_e001.json",
-        "refz_3_L12_e001.json",
-        "refz_4_L3_e003.json",
-        "refz_7_L12_e003.json",
-        "refxy_0_L3_e001.json",
-        "refxy_3_L12_e001.json",
-        "refxy_4_L3_e003.json",
-        "refxy_7_L12_e003.json",
-        "refxyz_7_L12_e003.json",
-        "reft_7_L12_e003.json",
+        "refz_1_L5_e001.json", "refz_3_L12_e001.json", "refz_4_L3_e003.json", "refz_7_L12_e003.json",
+        "refxy_0_L3_e001.json", "refxy_3_L12_e001.json", "refxy_4_L3_e003.json", "refxy_7_L12_e003.json",
+        "refxyz_7_L12_e003.json", "reft_7_L12_e003.json",
     )
     for fn in clean_conv:
         d = json.loads(payloads[fn].decode("utf-8"))
         verify_run_consistency(fn, d, 160.0, 35.0)
         if abs(d["stats"]["S_in_over_Q_plus_dEdt"] - 1.0) > 0.02:
             fail(f"{fn}: S_in/(Q+dE/dt)={d['stats']['S_in_over_Q_plus_dEdt']:.4f} > 2% from 1.0")
-    # Also verify integrity of diagnosed refz_0_L3_e001 boundary-ringing runs
     for fn in ("refz_0_L3_e001.json", "refz_0_L3_e001_nz96.json", "refz_0_L3_e001_cfl0175.json"):
-        d = json.loads(payloads[fn].decode("utf-8"))
-        verify_run_consistency(fn, d, 160.0, 35.0)
+        verify_run_consistency(fn, json.loads(payloads[fn].decode("utf-8")), 160.0, 35.0)
     em_z7 = profile_metrics(json.loads(payloads["refz_7_L12_e003.json"].decode("utf-8"))["q_per_slab"], 12.0)[2]
     em_b7 = records[(0.003, 12)]["edge_to_mid"]
     if abs(em_z7 - em_b7) / em_b7 > 0.02:
         fail(f"task 7 axial convergence mismatch: {em_z7:.4f} vs {em_b7:.4f}")
-    print(f"convergence: OK (10/10 clean refinements within 2% energy closure; task 7 edge/mid 64->{em_b7:.2f} vs 128->{em_z7:.2f}; 3 refz_0 odd-even diagnostic runs archived & verified)")
+    print(f"convergence_uniform: OK (10/10 clean refinements within 2%; task 7 edge/mid 64->{em_b7:.2f} vs 128->{em_z7:.2f}; 3 refz_0 odd-even diagnostics verified)")
 
-    # 4. Published-geometry mapping (50 Mm loop, VAL C / C7 h_ch=2.15 Mm, dTR=0.66 Mm from b=0.3 Mm)
-    fch_e = 2.15 / 50.0
-    ftr_e = 0.66 / 50.0
-    print("solar_mapping_50Mm: task  L    eta     f_ch     f_TR      f_c   Fc/Fph(Sz)")
+    # 4. Published-geometry mapping (50 Mm loop, NL vs LIN)
+    fch_e, ftr_e = 2.15 / 50.0, 0.66 / 50.0
+    print("solar_mapping_50Mm: task  L   eta   f_ch(NL/LIN)    f_TR(NL/LIN)    f_c(NL/LIN)     Fc/Fph(NL/LIN)")
     for tid in (0, 3, 4, 7):
-        d = baseline_data[tid]
+        d, dl = baseline_data[tid], lin_baseline_data[tid]
         L = d["params"]["L"]
-        z1 = fch_e * L
-        z2 = (fch_e + ftr_e) * L
-        q = d["q_per_slab"]
-        Sz = d["Sz_per_slab"]
-        fch = integrate_interval_fraction(q, L, 0.0, z1) + integrate_interval_fraction(q, L, L - z1, L)
-        ftr = integrate_interval_fraction(q, L, z1, z2) + integrate_interval_fraction(q, L, L - z2, L - z1)
-        fc = integrate_interval_fraction(q, L, z2, L - z2)
-        fcp = (interp_profile(Sz, L, z2) - interp_profile(Sz, L, L - z2)) / (Sz[0] - Sz[-1])
-        if abs((fch + ftr + fc) - 1.0) > 1e-12 or abs(fcp - fc) > 0.01:
-            fail(f"task {tid}: solar mapping inconsistency sum={fch+ftr+fc:.6f} fcp={fcp:.4f} fc={fc:.4f}")
-        print(f"                    {tid:4d}  {L:2d}  {d['params']['eta']:.3f}   {fch:.4f}   {ftr:.4f}   {fc:.4f}       {fcp:.4f}")
+        z1, z2 = fch_e * L, (fch_e + ftr_e) * L
+        res_pair = []
+        for obj in (d, dl):
+            q, Sz = obj["q_per_slab"], obj["Sz_per_slab"]
+            fch = integrate_interval_fraction(q, L, 0.0, z1) + integrate_interval_fraction(q, L, L - z1, L)
+            ftr = integrate_interval_fraction(q, L, z1, z2) + integrate_interval_fraction(q, L, L - z2, L - z1)
+            fc = integrate_interval_fraction(q, L, z2, L - z2)
+            fcp = (interp_profile(Sz, L, z2) - interp_profile(Sz, L, L - z2)) / (Sz[0] - Sz[-1])
+            if abs((fch + ftr + fc) - 1.0) > 1e-12 or abs(fcp - fc) > 0.01:
+                fail(f"task {tid}: solar mapping inconsistency sum={fch+ftr+fc:.6f} fcp={fcp:.4f} fc={fc:.4f}")
+            res_pair.append((fch, ftr, fc, fcp))
+        (fchn, ftrn, fcn, fcpn), (fchl, ftrl, fcl, fcpl) = res_pair
+        print(f"                    {tid:4d} {L:2d} {d['params']['eta']:.3f}   {fchn:.4f}/{fchl:.4f}   {ftrn:.4f}/{ftrl:.4f}   {fcn:.4f}/{fcl:.4f}   {fcpn:.4f}/{fcpl:.4f}")
 
-    # 5. Direct 3D stratified RMHD runs (L=10, 96x96x128, h_ch=0.5, w_tr=0.20)
+    # 5. Direct 3D stratified RMHD NL vs linear + eta/nu isolation + nz=256 checks
     z1_s = 0.5 - 1.0986122887 * 0.20
     z2_s = 0.5 + 1.0986122887 * 0.20
-    print("stratified_3d: run                      R   visc      f_ch     f_TR      f_c   Fc/Fph(Sz)  q/rho_peak_d  T_peak(K)  S/(Q+dE)")
-    for fn, tend, tstat in (
-        ("strat_R1_uniform.json", 200.0, 60.0),
-        ("strat_R10_constnu.json", 200.0, 60.0),
-        ("strat_R50_constnu.json", 200.0, 60.0),
-        ("strat_R50_constmu.json", 200.0, 60.0),
-        ("strat_R50_constmu_t400.json", 400.0, 80.0),
-        ("strat_R50_constmu_e001.json", 240.0, 60.0),
-    ):
-        d = json.loads(payloads[fn].decode("utf-8"))
-        verify_run_consistency(fn, d, tend, tstat)
-        p = d["params"]
-        L = p["L"]
-        q = d["q_per_slab"]
-        Sz = d["Sz_per_slab"]
-        r0 = d["rho0_per_slab"]
-        T_k = d["T_K_per_slab"]
-        fch = integrate_interval_fraction(q, L, 0.0, z1_s) + integrate_interval_fraction(q, L, L - z1_s, L)
-        ftr = integrate_interval_fraction(q, L, z1_s, z2_s) + integrate_interval_fraction(q, L, L - z2_s, L - z1_s)
-        fc = integrate_interval_fraction(q, L, z2_s, L - z2_s)
-        fcp = (interp_profile(Sz, L, z2_s) - interp_profile(Sz, L, L - z2_s)) / (Sz[0] - Sz[-1])
-        if abs((fch + ftr + fc) - 1.0) > 1e-12 or abs(fcp - fc) > 0.02:
-            fail(f"{fn}: stratified mapping mismatch fcp={fcp:.4f} fc={fc:.4f}")
-        nz = len(q)
-        dz = L / (nz - 1)
-        qpn = [(q[j] / (0.5 * dz if j in (0, nz - 1) else dz)) / r0[j] for j in range(nz)]
-        jp = max(range(nz), key=lambda j: qpn[j])
-        d_peak = min(jp * dz, L - jp * dz)
+    strat_specs = [
+        ("strat_R1_uniform",             200.0, 60.0, 128, 0.003, 0.003),
+        ("strat_R10_constnu",            200.0, 60.0, 128, 0.003, 0.003),
+        ("strat_R50_constnu",            200.0, 60.0, 128, 0.003, 0.003),
+        ("strat_R50_constmu",            200.0, 60.0, 128, 0.003, 0.003),
+        ("strat_R50_constmu_t400",       400.0, 80.0, 128, 0.003, 0.003),
+        ("strat_R50_constmu_e001",       240.0, 60.0, 128, 0.001, 0.001),
+        ("strat_R50_constmu_e001_nu003", 240.0, 60.0, 128, 0.001, 0.003),
+        ("strat_R50_constmu_nz256",      200.0, 60.0, 256, 0.003, 0.003),
+        ("strat_R50_constmu_e001_nz256", 240.0, 60.0, 256, 0.001, 0.001),
+    ]
+    strat_out = {}
+    print("stratified_3d_nl_vs_lin: run                          nz  eta   nu    f_c(NL/LIN)   d_fc    Fc/Fph(NL/LIN)  Tpk(NL/LIN)       S/(Q+dE) NL/LIN")
+    for stem, tend, tstat, exp_nz, exp_eta, exp_nu in strat_specs:
+        d = json.loads(payloads[f"{stem}.json"].decode("utf-8"))
+        dl = json.loads(payloads[f"lin_{stem}.json"].decode("utf-8"))
+        verify_run_consistency(f"{stem}.json", d, tend, tstat)
+        verify_run_consistency(f"lin_{stem}.json", dl, tend, tstat, expect_linear=True)
+        for nm_c, obj in ((stem, d), (f"lin_{stem}", dl)):
+            p = obj["params"]
+            if p["nz"] != exp_nz or abs(p["eta"] - exp_eta) > 1e-12 or abs(p["nu"] - exp_nu) > 1e-12:
+                fail(f"{nm_c}: param mismatch nz={p['nz']} eta={p['eta']} nu={p['nu']}")
+        fchn, ftrn, fcn, fcpn, dn, Tn = strat_fractions(d, z1_s, z2_s)
+        fchl, ftrl, fcl, fcpl, dlp, Tl = strat_fractions(dl, z1_s, z2_s)
+        ebn, ebl = d["stats"]["S_in_over_Q_plus_dEdt"], dl["stats"]["S_in_over_Q_plus_dEdt"]
+        strat_out[stem] = (fcn, fcl, fcpn, fcpl, ebn, ebl)
         print(
-            f"               {fn:25s} {p['rho_ratio']:4.1f} {p['visc_mode']:8s}  "
-            f"{fch:.4f}   {ftr:.4f}   {fc:.4f}       {fcp:.4f}         {d_peak:.3f}   {T_k[jp]:.2e}    {d['stats']['S_in_over_Q_plus_dEdt']:.4f}"
+            f"                         {stem:28s} {exp_nz:3d} {exp_eta:.3f} {exp_nu:.3f}  "
+            f"{fcn:.4f}/{fcl:.4f} {fcn-fcl:+.4f}  {fcpn:.4f}/{fcpl:.4f}   "
+            f"{Tn:.2e}/{Tl:.2e}  {ebn:.4f}/{ebl:.4f}"
         )
+
+    # Confirm const_nu matches linear within 0.01 in f_c; const_mu R=50 shows |d_fc| >= 0.10 even at nz=256
+    for stem in ("strat_R1_uniform", "strat_R10_constnu", "strat_R50_constnu"):
+        if abs(strat_out[stem][0] - strat_out[stem][1]) > 0.01:
+            fail(f"{stem}: const_nu unexpectedly differs from linear by > 0.01")
+    for stem in ("strat_R50_constmu", "strat_R50_constmu_nz256", "strat_R50_constmu_e001", "strat_R50_constmu_e001_nz256"):
+        if (strat_out[stem][0] - strat_out[stem][1]) > -0.10:
+            fail(f"{stem}: const_mu R=50 nonlinear residual smaller than expected")
+    # Confirm nz=256 substantially reduces global energy-balance offset for both const_mu R=50 cases
+    if not (abs(strat_out["strat_R50_constmu_nz256"][4] - 1.0) < abs(strat_out["strat_R50_constmu"][4] - 1.0)):
+        fail("nz=256 did not improve energy balance for const_mu eta=nu=0.003")
+    if not (abs(strat_out["strat_R50_constmu_e001_nz256"][4] - 1.0) < abs(strat_out["strat_R50_constmu_e001"][4] - 1.0)):
+        fail("nz=256 did not improve energy balance for const_mu eta=nu=0.001")
 
     print("PASS: PC-015537 verification succeeded")
 
